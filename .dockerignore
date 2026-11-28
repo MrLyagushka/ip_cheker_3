@@ -1,0 +1,12 @@
+.env
+db/
+logs/
+tests/
+__pycache__/
+*.pyc
+.pytest_cache/
+venv/
+.venv/
+.git/
+.qwen/
+*.log

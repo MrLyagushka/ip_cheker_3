@@ -1,0 +1,10 @@
+services:
+  bot:
+    build: .
+    cap_add:
+      - NET_RAW
+    env_file: .env
+    volumes:
+      - ./db:/app/db
+      - ./logs:/app/logs
+    restart: unless-stopped

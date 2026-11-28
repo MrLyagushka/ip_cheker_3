@@ -1,0 +1,92 @@
+"""Фоновый цикл: алерт только при смене статуса; первая проверка молчит, но сохраняет."""
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+import utils.monitor_loop as ml
+from utils import monitor, sender
+from utils.ping import PingResult, ScanResult
+
+
+def _setup(monkeypatch, entries, successes):
+    """entries: (user_id, ip, last_status); successes: {ip: success}."""
+    watched = [{"user_id": u, "ip": ip, "last_status": st} for u, ip, st in entries]
+    results = [PingResult(ip, ip, s, 1.0, None) for ip, s in successes.items()]
+    scan = AsyncMock(return_value=ScanResult(results=results, cancelled=False))
+    alert = AsyncMock()
+    set_status = Mock()
+    monkeypatch.setattr(monitor, "get_all_watched", lambda: watched)
+    monkeypatch.setattr(monitor, "set_last_status", set_status)
+    monkeypatch.setattr(ml, "run_scan", scan)
+    monkeypatch.setattr(sender, "send_alert", alert)
+    return scan, alert, set_status
+
+
+@pytest.mark.asyncio
+async def test_status_change_sends_alert(monkeypatch):
+    scan, alert, set_status = _setup(monkeypatch, [(1, "8.8.8.8", "✅")], {"8.8.8.8": 0})
+    await ml._run_cycle(Mock())
+    alert.assert_awaited_once()
+    text = alert.await_args.args[1]
+    assert "✅ → ❌" in text and "8.8.8.8" in text
+    set_status.assert_called_once_with(1, "8.8.8.8", "❌")
+
+
+@pytest.mark.asyncio
+async def test_any_transition_alerts(monkeypatch):
+    # ⚠️ → ✅ тоже смена статуса
+    _, alert, set_status = _setup(monkeypatch, [(1, "8.8.8.8", "⚠️")], {"8.8.8.8": 3})
+    await ml._run_cycle(Mock())
+    alert.assert_awaited_once()
+    set_status.assert_called_once_with(1, "8.8.8.8", "✅")
+
+
+@pytest.mark.asyncio
+async def test_no_change_no_alert(monkeypatch):
+    _, alert, set_status = _setup(monkeypatch, [(1, "8.8.8.8", "⚠️")], {"8.8.8.8": 2})
+    await ml._run_cycle(Mock())
+    alert.assert_not_awaited()
+    set_status.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_first_check_dead_silent_but_saved(monkeypatch):
+    _, alert, set_status = _setup(monkeypatch, [(1, "8.8.8.8", None)], {"8.8.8.8": 0})
+    await ml._run_cycle(Mock())
+    alert.assert_not_awaited()
+    set_status.assert_called_once_with(1, "8.8.8.8", "❌")
+
+
+@pytest.mark.asyncio
+async def test_first_check_alive_silent_but_saved(monkeypatch):
+    _, alert, set_status = _setup(monkeypatch, [(1, "8.8.8.8", None)], {"8.8.8.8": 3})
+    await ml._run_cycle(Mock())
+    alert.assert_not_awaited()
+    set_status.assert_called_once_with(1, "8.8.8.8", "✅")
+
+
+@pytest.mark.asyncio
+async def test_alert_failure_keeps_old_status(monkeypatch):
+    _, alert, set_status = _setup(monkeypatch, [(1, "8.8.8.8", "✅")], {"8.8.8.8": 0})
+    alert.side_effect = RuntimeError("telegram down")
+    await ml._run_cycle(Mock())  # цикл не падает
+    set_status.assert_not_called()  # алерт повторится в следующем цикле
+
+
+@pytest.mark.asyncio
+async def test_same_ip_two_users_dedup_scan(monkeypatch):
+    scan, alert, set_status = _setup(
+        monkeypatch, [(1, "8.8.8.8", "✅"), (2, "8.8.8.8", "✅")], {"8.8.8.8": 0}
+    )
+    await ml._run_cycle(Mock())
+    assert scan.await_args.args[0] == ["8.8.8.8"]  # один пинг на уникальный IP
+    assert alert.await_count == 2  # алерт каждому пользователю
+    assert set_status.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_empty_watched_no_scan(monkeypatch):
+    scan, alert, _ = _setup(monkeypatch, [], {})
+    await ml._run_cycle(Mock())
+    scan.assert_not_awaited()
+    alert.assert_not_awaited()
