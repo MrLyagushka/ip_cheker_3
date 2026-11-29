@@ -47,7 +47,7 @@ async def _run_cycle(bot: "Bot") -> None:
                 await asyncio.to_thread(monitor.set_last_status, user_id, ip, new)
                 continue
             # username появляется в entry только при SEE_USERNAME=True; без username — id
-            owner = entry.get("username") or user_id
+            owner = ("@" + entry.get("username")) or user_id
             text = (
                 f"Мониторинг: {ip}\n"
                 f"Пользователь: {owner}\n"
