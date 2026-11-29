@@ -145,8 +145,8 @@ async def cmd_check_ip(message: Message, command: CommandObject) -> None:
                 # первая проверка — базовая линия без алерта
                 monitor.set_last_status(user_id, result.host, new)
                 continue
-            if old == "✅" and new == "⚠️":
-                # деградация до частичного доступа — без алерта, статус сохраняем
+            if old in ("✅", "⚠️") and new in ("✅", "⚠️"):
+                # полный <-> частичный доступ — без алерта в обе стороны, статус сохраняем
                 monitor.set_last_status(user_id, result.host, new)
                 continue
             await send_alert(

@@ -37,11 +37,11 @@ async def test_status_change_sends_alert(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_any_transition_alerts(monkeypatch):
-    # ⚠️ → ✅ тоже смена статуса
-    _, alert, set_status = _setup(monkeypatch, [(1, "8.8.8.8", "⚠️")], {"8.8.8.8": 3})
+    # ❌ → ⚠️ тоже смена статуса (✅↔⚠️ подавлены в обе стороны)
+    _, alert, set_status = _setup(monkeypatch, [(1, "8.8.8.8", "❌")], {"8.8.8.8": 1})
     await ml._run_cycle(Mock())
     alert.assert_awaited_once()
-    set_status.assert_called_once_with(1, "8.8.8.8", "✅")
+    set_status.assert_called_once_with(1, "8.8.8.8", "⚠️")
 
 
 @pytest.mark.asyncio
@@ -113,6 +113,15 @@ async def test_full_to_partial_silent_but_saved(monkeypatch):
     await ml._run_cycle(Mock())
     alert.assert_not_awaited()
     set_status.assert_called_once_with(1, "8.8.8.8", "⚠️")
+
+
+@pytest.mark.asyncio
+async def test_partial_to_full_silent_but_saved(monkeypatch):
+    # ⚠️ → ✅ (восстановление до полного доступа) — тоже без алерта, статус сохраняется
+    _, alert, set_status = _setup(monkeypatch, [(1, "8.8.8.8", "⚠️")], {"8.8.8.8": 3})
+    await ml._run_cycle(Mock())
+    alert.assert_not_awaited()
+    set_status.assert_called_once_with(1, "8.8.8.8", "✅")
 
 
 @pytest.mark.asyncio

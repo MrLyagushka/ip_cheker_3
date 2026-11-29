@@ -1,9 +1,9 @@
 """Фоновый цикл мониторинга: раз в CHECK_INTERVAL пингует все watched IP.
 
 Алерт — ТОЛЬКО при last_status is not None and last_status != new_status
-(сравнение по status_icon, не по времени ответа), кроме перехода ✅ → ⚠️
-(деградация до частичного доступа — без алерта). Первая проверка
-(last_status=None) и ✅ → ⚠️ молчат, но статус сохраняет.
+(сравнение по status_icon, не по времени ответа), кроме переходов между
+✅ и ⚠️ (полный ↔ частичный доступ — без алерта в обе стороны).
+Первая проверка (last_status=None) и ✅↔⚠️ молчат, но статус сохраняет.
 Статус сохраняется после успешной отправки алерта; если send_alert упал —
 last_status не обновляется, алерт повторится в следующем цикле.
 """
@@ -47,8 +47,8 @@ async def _run_cycle(bot: "Bot") -> None:
                 # Первая проверка — базовая линия без алерта (правило прикладного слоя).
                 await asyncio.to_thread(monitor.set_last_status, user_id, ip, new)
                 continue
-            if old == "✅" and new == "⚠️":
-                # Деградация до частичного доступа — без алерта, статус сохраняем.
+            if old in ("✅", "⚠️") and new in ("✅", "⚠️"):
+                # Полный <-> частичный доступ — без алерта в обе стороны, статус сохраняем.
                 await asyncio.to_thread(monitor.set_last_status, user_id, ip, new)
                 continue
             # username появляется в entry только при SEE_USERNAME=True; без username — id
