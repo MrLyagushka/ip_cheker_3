@@ -22,6 +22,8 @@ def _opt_int_env(name: str) -> int | None:
 
 
 BOT_TOKEN: str = os.getenv("BOT_TOKEN", "").strip()
+# Прокси для Telegram API (socks5/socks4/http/https); пустой/отсутствует → прямое соединение
+PROXY_URL: str | None = os.getenv("PROXY_URL", "").strip() or None
 ADMIN_ID: int | None = _opt_int_env("ADMIN_ID")
 ALERT_CHAT_ID: int | None = _opt_int_env("ALERT_CHAT_ID")
 ALERT_THREAD_ID: int | None = _opt_int_env("ALERT_THREAD_ID")

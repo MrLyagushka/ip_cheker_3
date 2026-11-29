@@ -3,9 +3,11 @@ import asyncio
 import contextlib
 import logging
 import sys
+from urllib.parse import urlsplit
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
+from aiogram.client.session.aiohttp import AiohttpSession
 
 import config
 from handlers.basic import router_basic
@@ -17,6 +19,20 @@ from utils.logging_setup import setup_logging
 from utils.ping import check_icmp_available
 
 log = logging.getLogger(__name__)
+
+_PROXY_SCHEMES = {"socks5", "socks4", "http", "https"}
+
+
+def _validate_proxy_url(url: str) -> tuple[str, str, int | None]:
+    """(scheme, host, port) либо ValueError. Сам URL в тексте ошибки не фигурирует — в нём креды."""
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port  # ValueError при нечисловом/недопустимом порте
+    except ValueError:
+        raise ValueError("некорректный PROXY_URL") from None
+    if parsed.scheme not in _PROXY_SCHEMES or not parsed.hostname:
+        raise ValueError("некорректный PROXY_URL")
+    return parsed.scheme, parsed.hostname, port
 
 
 async def main() -> None:
@@ -34,7 +50,21 @@ async def main() -> None:
 
     init_db()
 
-    bot = Bot(config.BOT_TOKEN, default=DefaultBotProperties(parse_mode=None))
+    session: AiohttpSession | None = None
+    if config.PROXY_URL:
+        try:
+            scheme, host, port = _validate_proxy_url(config.PROXY_URL)
+        except ValueError:
+            log.error(
+                "Некорректный PROXY_URL: нужна схема socks5/socks4/http/https, хост и числовой порт. "
+                "Проверь .env (образец — .env.example)."
+            )
+            sys.exit(1)
+        session = AiohttpSession(proxy=config.PROXY_URL)
+        # секреты не логируем: только схема/хост/порт, без логина и пароля
+        log.info("proxy enabled: %s://%s:%s", scheme, host, port)
+
+    bot = Bot(config.BOT_TOKEN, default=DefaultBotProperties(parse_mode=None), session=session)
     dp = Dispatcher()
     dp.update.outer_middleware(RegistrationMiddleware())
     dp.include_routers(router_basic, router_scan, router_monitor)

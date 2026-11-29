@@ -6,12 +6,13 @@ config.py исполняется в изолированном namespace с по
 from pathlib import Path
 
 import dotenv
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = (ROOT / "config.py").read_text(encoding="utf-8")
 KEYS = [
     "BOT_TOKEN", "ADMIN_ID", "ALERT_CHAT_ID", "ALERT_THREAD_ID",
-    "CHECK_INTERVAL", "PING_THREADS", "SCAN_LIMIT", "IP_LIMIT",
+    "CHECK_INTERVAL", "PING_THREADS", "SCAN_LIMIT", "IP_LIMIT", "PROXY_URL",
 ]
 
 
@@ -53,3 +54,18 @@ def test_admin_and_alert_ids_from_env(monkeypatch):
     assert cfg["ADMIN_ID"] == 999
     assert cfg["ALERT_CHAT_ID"] == -100123
     assert cfg["ALERT_THREAD_ID"] == 7
+
+
+@pytest.mark.parametrize("raw", ["", "   "])
+def test_proxy_url_empty_is_none(monkeypatch, raw):
+    assert _load(monkeypatch, {"PROXY_URL": raw})["PROXY_URL"] is None
+
+
+def test_proxy_url_unset_is_none(monkeypatch):
+    assert _load(monkeypatch, {})["PROXY_URL"] is None
+
+
+def test_proxy_url_passthrough(monkeypatch):
+    url = "socks5://user:pass@10.0.0.1:1080"
+    assert _load(monkeypatch, {"PROXY_URL": url})["PROXY_URL"] == url
+    assert _load(monkeypatch, {"PROXY_URL": f"  {url}  "})["PROXY_URL"] == url

@@ -11,6 +11,15 @@ RTT — регекс (time|время)[=<:] ... (ms|мс); fallback — врем
 subprocess. Event loop не блокируется.
 
 Модуль НЕ импортирует config: concurrency/limit передаются параметрами.
+
+Точка расширения (будущий мультипрокси-скан «проверка из нескольких мест»):
+источник пинга — реализация протокола PingSource
+(async ping_once(host, timeout) -> (успех, RTT_ms|None)). LocalPingSource —
+текущий локальный subprocess-ping; новый источник (прокси/удалённый пробник)
+= новый класс с тем же методом. Мультипрокси-скан = запуск run_scan по
+списку источников (keyword-only параметр source) с агрегацией результатов
+по источникам на уровне вызывающего кода; поля PingResult/ScanResult для
+этого менять не требуется.
 """
 from __future__ import annotations
 
@@ -22,7 +31,7 @@ import socket
 import subprocess
 import sys
 from dataclasses import dataclass
-from typing import Awaitable, Callable, Sequence
+from typing import Awaitable, Callable, Protocol, Sequence
 
 IS_WINDOWS = sys.platform == "win32"
 
@@ -173,8 +182,45 @@ async def _ping_once(ip: str, timeout: float) -> float | None:
     return elapsed_ms  # fallback: время выполнения subprocess
 
 
-async def ping_triple(host: str, timeout: float = 2.0) -> PingResult:
-    """Тройной пинг одного IP/хоста; avg_ms — по успешным ответам."""
+class PingSource(Protocol):
+    """Источник проверки доступности (шов под мультипрокси-скан).
+
+    Реализация возвращает (успех, RTT в мс либо None, если время неизвестно).
+    Новые источники (прокси, удалённый пробник) реализуют этот метод;
+    см. описание точки расширения в docstring модуля.
+
+    ВНИМАНИЕ (DNS): ping_triple резолвит хосты ЛОКАЛЬНО до вызова
+    source.ping_once(ip) — при удалённом источнике имя разрешается
+    «отсюда», не «оттуда». При реализации мультипрокси/удалённых
+    пробников резолв нужно переносить внутрь источника или передавать
+    имя как есть (и разрешать его на удалённой стороне).
+    """
+
+    async def ping_once(self, host: str, timeout: float) -> tuple[bool, float | None]:
+        ...
+
+
+class LocalPingSource:
+    """Локальный системный ping (текущее поведение без изменений).
+
+    Делегирует модульной _ping_once — она остаётся точкой мока в тестах.
+    """
+
+    async def ping_once(self, host: str, timeout: float) -> tuple[bool, float | None]:
+        rtt = await _ping_once(host, timeout)
+        return rtt is not None, rtt
+
+
+LOCAL_SOURCE = LocalPingSource()
+
+
+async def ping_triple(
+    host: str, timeout: float = 2.0, *, source: PingSource = LOCAL_SOURCE
+) -> PingResult:
+    """Тройной пинг одного IP/хоста; avg_ms — по успешным ответам.
+
+    source — keyword-only источник пинга (по умолчанию локальный).
+    """
     try:
         ip: str | None = str(ipaddress.ip_address(host))
     except ValueError:
@@ -194,16 +240,18 @@ async def ping_triple(host: str, timeout: float = 2.0) -> PingResult:
             )
 
     rtts: list[float] = []
+    success = 0
     try:
         for _ in range(3):
-            rtt = await _ping_once(ip, timeout)
-            if rtt is not None:
-                rtts.append(rtt)
+            ok, rtt = await source.ping_once(ip, timeout)
+            if ok:
+                success += 1
+                if rtt is not None:
+                    rtts.append(rtt)
     except FileNotFoundError:
         return PingResult(host, ip, 0, None, "Системный ping не найден")
 
-    success = len(rtts)
-    avg = round(sum(rtts) / success, 1) if rtts else None
+    avg = round(sum(rtts) / len(rtts), 1) if rtts else None
     error = None if success else "Нет ответа на 3 пинга"
     return PingResult(host, ip, success, avg, error)
 
@@ -219,12 +267,16 @@ async def run_scan(
     concurrency: int,
     progress_cb: Callable[[int, int], Awaitable[None]] | None = None,
     cancel_event: asyncio.Event | None = None,
+    *,
+    source: PingSource = LOCAL_SOURCE,
 ) -> ScanResult:
     """Параллельный скан (семафор), живой прогресс, кооперативная отмена.
 
     progress_cb(done, total) — не чаще ~1 раза в 2 с + обязательный финальный
     вызов. При cancel_event.set() ожидающие задачи снимаются, выполняющиеся
     пинги убиваются; результаты уже завершённых сохраняются (порядок целей).
+    source — keyword-only источник пинга; для мультипрокси-скана вызывающий
+    код запускает run_scan по каждому источнику и агрегирует результаты.
     """
     targets = list(targets)
     total = len(targets)
@@ -256,7 +308,11 @@ async def run_scan(
         async with sem:
             if _cancelled():
                 return
-            slots[i] = await ping_triple(target)
+            if source is LOCAL_SOURCE:
+                # Дефолтный путь без kwargs — совместимость с моками/хендлерами.
+                slots[i] = await ping_triple(target)
+            else:
+                slots[i] = await ping_triple(target, source=source)
             done += 1
             await report()
 
