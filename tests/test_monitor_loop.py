@@ -101,9 +101,18 @@ async def test_alert_shows_username_when_present(monkeypatch):
     _, alert, set_status = _setup(monkeypatch, [entry], {"8.8.8.8": 0})
     await ml._run_cycle(Mock())
     text = alert.await_args.args[1]
-    assert "Пользователь: oleg" in text
+    assert "Пользователь: @oleg" in text
     assert "Пользователь: 1" not in text
     set_status.assert_called_once_with(1, "8.8.8.8", "❌")
+
+
+@pytest.mark.asyncio
+async def test_full_to_partial_silent_but_saved(monkeypatch):
+    # ✅ → ⚠️ (деградация до частичного доступа) — без алерта, статус сохраняется
+    _, alert, set_status = _setup(monkeypatch, [(1, "8.8.8.8", "✅")], {"8.8.8.8": 2})
+    await ml._run_cycle(Mock())
+    alert.assert_not_awaited()
+    set_status.assert_called_once_with(1, "8.8.8.8", "⚠️")
 
 
 @pytest.mark.asyncio

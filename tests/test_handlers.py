@@ -269,6 +269,7 @@ async def test_check_ip_alert_username_flag_on(tmp_db, mon_mocks, make_message, 
     text = mon_mocks.alert.await_args.args[1]
     assert "(пользователь oleg)" in text
     assert "(пользователь 42)" not in text
+    assert "Проверка мониторинга пользователя oleg:" in _reply_text(mon_mocks)
 
 
 @pytest.mark.asyncio
@@ -278,6 +279,19 @@ async def test_check_ip_alert_username_flag_off(tmp_db, mon_mocks, make_message,
     monkeypatch.setattr(config, "SEE_USERNAME", False)
     await hm.cmd_check_ip(make_message(), command(None))
     assert "(пользователь 42)" in mon_mocks.alert.await_args.args[1]
+    assert "Проверка мониторинга пользователя 42:" in _reply_text(mon_mocks)
+
+
+@pytest.mark.asyncio
+async def test_check_ip_full_to_partial_no_alert(tmp_db, mon_mocks, make_message, command):
+    # ✅ → ⚠️ — без алерта, статус сохраняется
+    monitor.add_ip(42, "8.8.8.8")
+    monitor.set_last_status(42, "8.8.8.8", "✅")
+    mon_mocks.run.return_value = ScanResult([PingResult("8.8.8.8", "8.8.8.8", 2, 3.0, None)], False)
+    await hm.cmd_check_ip(make_message(), command(None))
+    mon_mocks.alert.assert_not_awaited()
+    assert monitor.get_user_ips(42)[0]["last_status"] == "⚠️"
+    assert "⚠️ 8.8.8.8" in _reply_text(mon_mocks)
 
 
 @pytest.mark.asyncio

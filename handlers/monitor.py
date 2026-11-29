@@ -107,7 +107,6 @@ async def cmd_remove_ip(message: Message, command: CommandObject) -> None:
 async def cmd_check_ip(message: Message, command: CommandObject) -> None:
     args = (command.args or "").split()
     user_id, _ = resolve_target(message, args)
-    username = message.from_user.username
     # SEE_USERNAME: username целевого пользователя из users.db (в админ-режиме — не отправителя)
     owner = (users.get_username(user_id) or user_id) if config.SEE_USERNAME else user_id
     rows = monitor.get_user_ips(user_id)
@@ -132,7 +131,7 @@ async def cmd_check_ip(message: Message, command: CommandObject) -> None:
         scan_manager.unregister_scan(user_id)
 
     old_status = {row["ip"]: row["last_status"] for row in rows}
-    lines = [f"Проверка мониторинга пользователя @{username}:"]
+    lines = [f"Проверка мониторинга пользователя {owner}:"]
     # паттерн как в utils/monitor_loop.py: алерт до set_last_status; при сбое отправки
     # статус не обновляется (алерт повторится в следующем цикле), сбой одного IP не роняет остальные
     for result in scan_result.results:
@@ -144,6 +143,10 @@ async def cmd_check_ip(message: Message, command: CommandObject) -> None:
                 continue
             if old is None:
                 # первая проверка — базовая линия без алерта
+                monitor.set_last_status(user_id, result.host, new)
+                continue
+            if old == "✅" and new == "⚠️":
+                # деградация до частичного доступа — без алерта, статус сохраняем
                 monitor.set_last_status(user_id, result.host, new)
                 continue
             await send_alert(
