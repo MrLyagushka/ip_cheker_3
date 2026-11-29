@@ -129,7 +129,7 @@ async def cmd_check_ip(message: Message, command: CommandObject) -> None:
         scan_manager.unregister_scan(user_id)
 
     old_status = {row["ip"]: row["last_status"] for row in rows}
-    lines = [f"Проверка мониторинга пользователя {username}:"]
+    lines = [f"Проверка мониторинга пользователя @{username}:"]
     # паттерн как в utils/monitor_loop.py: алерт до set_last_status; при сбое отправки
     # статус не обновляется (алерт повторится в следующем цикле), сбой одного IP не роняет остальные
     for result in scan_result.results:
