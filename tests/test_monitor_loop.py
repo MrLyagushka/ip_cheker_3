@@ -9,8 +9,11 @@ from utils.ping import PingResult, ScanResult
 
 
 def _setup(monkeypatch, entries, successes):
-    """entries: (user_id, ip, last_status); successes: {ip: success}."""
-    watched = [{"user_id": u, "ip": ip, "last_status": st} for u, ip, st in entries]
+    """entries: (user_id, ip, last_status) или готовый dict; successes: {ip: success}."""
+    watched = [
+        e if isinstance(e, dict) else {"user_id": e[0], "ip": e[1], "last_status": e[2]}
+        for e in entries
+    ]
     results = [PingResult(ip, ip, s, 1.0, None) for ip, s in successes.items()]
     scan = AsyncMock(return_value=ScanResult(results=results, cancelled=False))
     alert = AsyncMock()
@@ -90,3 +93,23 @@ async def test_empty_watched_no_scan(monkeypatch):
     await ml._run_cycle(Mock())
     scan.assert_not_awaited()
     alert.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_alert_shows_username_when_present(monkeypatch):
+    entry = {"user_id": 1, "ip": "8.8.8.8", "last_status": "✅", "username": "oleg"}
+    _, alert, set_status = _setup(monkeypatch, [entry], {"8.8.8.8": 0})
+    await ml._run_cycle(Mock())
+    text = alert.await_args.args[1]
+    assert "Пользователь: oleg" in text
+    assert "Пользователь: 1" not in text
+    set_status.assert_called_once_with(1, "8.8.8.8", "❌")
+
+
+@pytest.mark.asyncio
+async def test_alert_falls_back_to_id_without_username(monkeypatch):
+    # SEE_USERNAME=true, но username не задан/не зарегистрирован → показываем id
+    entry = {"user_id": 1, "ip": "8.8.8.8", "last_status": "✅", "username": None}
+    _, alert, _ = _setup(monkeypatch, [entry], {"8.8.8.8": 0})
+    await ml._run_cycle(Mock())
+    assert "Пользователь: 1" in alert.await_args.args[1]

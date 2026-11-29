@@ -120,3 +120,43 @@ def test_monitor_isolation_between_users(tmp_db):
     monitor.add_ip(2, "8.8.8.8")
     assert monitor.remove_ip(1, "8.8.8.8") is True
     assert len(monitor.get_user_ips(2)) == 1
+
+
+# --- SEE_USERNAME: username в get_all_watched ---
+
+def test_get_username(tmp_db):
+    from utils.users import get_username
+
+    register_user(1, "oleg", "Oleg")
+    register_user(2, None, "NoName")
+    assert get_username(1) == "oleg"
+    assert get_username(2) is None
+    assert get_username(999) is None  # не зарегистрирован
+
+
+def test_get_all_watched_with_username(tmp_db, monkeypatch):
+    import config
+
+    register_user(1, "oleg", "Oleg")
+    register_user(2, None, "NoName")
+    monitor.add_ip(1, "8.8.8.8")
+    monitor.add_ip(1, "1.1.1.1")
+    monitor.add_ip(2, "8.8.8.8")
+    monitor.add_ip(3, "8.8.8.8")  # не зарегистрирован
+
+    monkeypatch.setattr(config, "SEE_USERNAME", True)
+    by_key = {(r["user_id"], r["ip"]): r for r in monitor.get_all_watched()}
+    assert by_key[(1, "8.8.8.8")]["username"] == "oleg"
+    assert by_key[(1, "1.1.1.1")]["username"] == "oleg"
+    assert by_key[(2, "8.8.8.8")]["username"] is None
+    assert by_key[(3, "8.8.8.8")]["username"] is None
+
+
+def test_get_all_watched_without_flag_has_no_username(tmp_db, monkeypatch):
+    import config
+
+    register_user(1, "oleg", "Oleg")
+    monitor.add_ip(1, "8.8.8.8")
+    monkeypatch.setattr(config, "SEE_USERNAME", False)
+    rows = monitor.get_all_watched()
+    assert "username" not in rows[0]

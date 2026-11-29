@@ -6,8 +6,9 @@ from aiogram import Router
 from aiogram.filters import Command, CommandObject
 from aiogram.types import Message
 
+import config
 from config import IP_LIMIT, PING_THREADS
-from utils import monitor, scan_manager
+from utils import monitor, scan_manager, users
 from utils.admin import resolve_target
 from utils.ping import run_scan, status_icon
 from utils.scan_manager import ActiveScan
@@ -107,6 +108,8 @@ async def cmd_check_ip(message: Message, command: CommandObject) -> None:
     args = (command.args or "").split()
     user_id, _ = resolve_target(message, args)
     username = message.from_user.username
+    # SEE_USERNAME: username целевого пользователя из users.db (в админ-режиме — не отправителя)
+    owner = (users.get_username(user_id) or user_id) if config.SEE_USERNAME else user_id
     rows = monitor.get_user_ips(user_id)
     if not rows:
         await reply_text(message, "Список мониторинга пуст. Добавление — /new_ip.")
@@ -144,7 +147,7 @@ async def cmd_check_ip(message: Message, command: CommandObject) -> None:
                 monitor.set_last_status(user_id, result.host, new)
                 continue
             await send_alert(
-                message.bot, f"{new} {result.host}: {old} → {new} (пользователь {user_id})"
+                message.bot, f"{new} {result.host}: {old} → {new} (пользователь {owner})"
             )
             monitor.set_last_status(user_id, result.host, new)
         except asyncio.CancelledError:

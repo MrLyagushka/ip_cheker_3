@@ -28,6 +28,9 @@ ADMIN_ID: int | None = _opt_int_env("ADMIN_ID")
 ALERT_CHAT_ID: int | None = _opt_int_env("ALERT_CHAT_ID")
 ALERT_THREAD_ID: int | None = _opt_int_env("ALERT_THREAD_ID")
 
+# В алертах мониторинга показывать username вместо user_id (если username известен)
+SEE_USERNAME: bool = os.getenv("SEE_USERNAME", "").strip().lower() == "true"
+
 CHECK_INTERVAL: int = _int_env("CHECK_INTERVAL", 3600)
 PING_THREADS: int = max(1, min(256, _int_env("PING_THREADS", 32)))
 SCAN_LIMIT: int = _int_env("SCAN_LIMIT", 1024)

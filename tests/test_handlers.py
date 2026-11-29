@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+import config
 import handlers.basic as hb
 import handlers.monitor as hm
 import handlers.scan as hs
@@ -15,6 +16,7 @@ import utils.scan_manager as sm
 from utils import monitor
 from utils.ping import PingResult, ScanResult
 from utils.scan_manager import ActiveScan
+from utils.users import register_user
 
 
 def _fake_scan():
@@ -250,6 +252,57 @@ async def test_check_ip_busy_rejected(tmp_db, mon_mocks, make_message, command):
         mon_mocks.run.assert_not_awaited()
     finally:
         sm.unregister_scan(42)
+
+
+def _check_ip_down_setup():
+    monitor.add_ip(42, "8.8.8.8")
+    monitor.set_last_status(42, "8.8.8.8", "✅")
+    return ScanResult([PingResult("8.8.8.8", "8.8.8.8", 0, None, "Нет ответа")], False)
+
+
+@pytest.mark.asyncio
+async def test_check_ip_alert_username_flag_on(tmp_db, mon_mocks, make_message, command, monkeypatch):
+    register_user(42, "oleg", "Oleg")
+    mon_mocks.run.return_value = _check_ip_down_setup()
+    monkeypatch.setattr(config, "SEE_USERNAME", True)
+    await hm.cmd_check_ip(make_message(), command(None))
+    text = mon_mocks.alert.await_args.args[1]
+    assert "(пользователь oleg)" in text
+    assert "(пользователь 42)" not in text
+
+
+@pytest.mark.asyncio
+async def test_check_ip_alert_username_flag_off(tmp_db, mon_mocks, make_message, command, monkeypatch):
+    register_user(42, "oleg", "Oleg")
+    mon_mocks.run.return_value = _check_ip_down_setup()
+    monkeypatch.setattr(config, "SEE_USERNAME", False)
+    await hm.cmd_check_ip(make_message(), command(None))
+    assert "(пользователь 42)" in mon_mocks.alert.await_args.args[1]
+
+
+@pytest.mark.asyncio
+async def test_check_ip_alert_username_unknown_falls_back_to_id(tmp_db, mon_mocks, make_message, command, monkeypatch):
+    mon_mocks.run.return_value = _check_ip_down_setup()  # пользователь 42 не зарегистрирован
+    monkeypatch.setattr(config, "SEE_USERNAME", True)
+    await hm.cmd_check_ip(make_message(), command(None))
+    assert "(пользователь 42)" in mon_mocks.alert.await_args.args[1]
+
+
+@pytest.mark.asyncio
+async def test_check_ip_alert_admin_mode_uses_target_username(tmp_db, mon_mocks, make_message, command, monkeypatch):
+    register_user(42, "admin_user", "Admin")
+    register_user(7, "target_user", "Target")
+    monitor.add_ip(7, "8.8.8.8")
+    monitor.set_last_status(7, "8.8.8.8", "✅")
+    mon_mocks.run.return_value = ScanResult(
+        [PingResult("8.8.8.8", "8.8.8.8", 0, None, "Нет ответа")], False
+    )
+    monkeypatch.setattr(config, "SEE_USERNAME", True)
+    monkeypatch.setattr(admin, "ADMIN_ID", 42)
+    await hm.cmd_check_ip(make_message(user_id=42), command("7"))
+    text = mon_mocks.alert.await_args.args[1]
+    assert "(пользователь target_user)" in text
+    assert "admin_user" not in text and "(пользователь 7)" not in text
 
 
 # --- /cancel и реестр сканов ---

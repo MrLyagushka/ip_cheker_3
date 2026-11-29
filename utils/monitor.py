@@ -1,7 +1,8 @@
 """Доступ к данным мониторинга (monitor.db).
 
 Контракт для utils/monitor_loop.py:
-- get_all_watched() -> list[dict] с ключами user_id, ip, last_status
+- get_all_watched() -> list[dict] с ключами user_id, ip, last_status;
+  при config.SEE_USERNAME=True добавляется username (str | None, из users.db)
 - set_last_status(user_id, ip, status)
 last_status хранится как значок статуса: "✅" / "⚠️" / "❌" (status_icon из utils.ping),
 None — ещё не проверялся.
@@ -9,7 +10,9 @@ None — ещё не проверялся.
 import ipaddress
 import re
 
+import config
 from config import MONITOR_DB_PATH
+from utils import users
 from utils.db import get_conn
 
 _HOST_RE = re.compile(
@@ -59,7 +62,15 @@ def remove_ip(user_id: int, ip: str) -> bool:
 def get_all_watched() -> list[dict]:
     with get_conn(MONITOR_DB_PATH) as conn:
         rows = conn.execute("SELECT user_id, ip, last_status FROM watched_ips").fetchall()
-    return [dict(row) for row in rows]
+    entries = [dict(row) for row in rows]
+    if config.SEE_USERNAME:
+        names: dict[int, str | None] = {}
+        for entry in entries:
+            uid = entry["user_id"]
+            if uid not in names:
+                names[uid] = users.get_username(uid)
+            entry["username"] = names[uid]
+    return entries
 
 
 def set_last_status(user_id: int, ip: str, status: str) -> None:

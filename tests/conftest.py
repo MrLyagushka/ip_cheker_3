@@ -49,7 +49,7 @@ def _progress_message():
 def make_message():
     def factory(user_id=42, chat_id=-1001, thread_id=None):
         msg = Mock()
-        msg.from_user = SimpleNamespace(id=user_id)
+        msg.from_user = SimpleNamespace(id=user_id, username=None)
         msg.chat = SimpleNamespace(id=chat_id)
         msg.message_thread_id = thread_id
         msg.bot = Mock()
