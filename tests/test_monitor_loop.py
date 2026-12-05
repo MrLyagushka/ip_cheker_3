@@ -1,4 +1,4 @@
-"""Фоновый цикл: алерт только при смене статуса; первая проверка молчит, но сохраняет."""
+"""Фоновый цикл: алерт только при прямом ✅↔❌; переходы с ⚠️ и первая проверка молчат, но сохраняют."""
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -36,12 +36,44 @@ async def test_status_change_sends_alert(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_any_transition_alerts(monkeypatch):
-    # ❌ → ⚠️ тоже смена статуса (✅↔⚠️ подавлены в обе стороны)
+async def test_dead_to_partial_silent_but_saved(monkeypatch):
+    # ❌ → ⚠️ — без алерта (алерт только при прямом ✅↔❌), статус сохраняется
     _, alert, set_status = _setup(monkeypatch, [(1, "8.8.8.8", "❌")], {"8.8.8.8": 1})
     await ml._run_cycle(Mock())
-    alert.assert_awaited_once()
+    alert.assert_not_awaited()
     set_status.assert_called_once_with(1, "8.8.8.8", "⚠️")
+
+
+@pytest.mark.asyncio
+async def test_partial_to_dead_silent_but_saved(monkeypatch):
+    # ⚠️ → ❌ — без алерта, статус сохраняется
+    _, alert, set_status = _setup(monkeypatch, [(1, "8.8.8.8", "⚠️")], {"8.8.8.8": 0})
+    await ml._run_cycle(Mock())
+    alert.assert_not_awaited()
+    set_status.assert_called_once_with(1, "8.8.8.8", "❌")
+
+
+@pytest.mark.asyncio
+async def test_dead_to_full_alerts(monkeypatch):
+    # ❌ → ✅ — прямой переход, алерт
+    _, alert, set_status = _setup(monkeypatch, [(1, "8.8.8.8", "❌")], {"8.8.8.8": 3})
+    await ml._run_cycle(Mock())
+    alert.assert_awaited_once()
+    assert "❌ → ✅" in alert.await_args.args[1]
+    set_status.assert_called_once_with(1, "8.8.8.8", "✅")
+
+
+@pytest.mark.asyncio
+async def test_chain_through_partial_never_alerts(monkeypatch):
+    # ✅ → ⚠️ → ❌ за два цикла: строго прямые переходы, алерта нет ни разу
+    _, alert, set_status = _setup(monkeypatch, [(1, "8.8.8.8", "✅")], {"8.8.8.8": 2})
+    await ml._run_cycle(Mock())
+    set_status.assert_called_once_with(1, "8.8.8.8", "⚠️")
+    _, alert2, set_status2 = _setup(monkeypatch, [(1, "8.8.8.8", "⚠️")], {"8.8.8.8": 0})
+    await ml._run_cycle(Mock())
+    alert.assert_not_awaited()
+    alert2.assert_not_awaited()
+    set_status2.assert_called_once_with(1, "8.8.8.8", "❌")
 
 
 @pytest.mark.asyncio

@@ -307,6 +307,40 @@ async def test_check_ip_partial_to_full_no_alert(tmp_db, mon_mocks, make_message
 
 
 @pytest.mark.asyncio
+async def test_check_ip_dead_to_partial_no_alert(tmp_db, mon_mocks, make_message, command):
+    # ❌ → ⚠️ — без алерта (алерт только при прямом ✅↔❌), статус сохраняется
+    monitor.add_ip(42, "8.8.8.8")
+    monitor.set_last_status(42, "8.8.8.8", "❌")
+    mon_mocks.run.return_value = ScanResult([PingResult("8.8.8.8", "8.8.8.8", 1, 3.0, None)], False)
+    await hm.cmd_check_ip(make_message(), command(None))
+    mon_mocks.alert.assert_not_awaited()
+    assert monitor.get_user_ips(42)[0]["last_status"] == "⚠️"
+
+
+@pytest.mark.asyncio
+async def test_check_ip_partial_to_dead_no_alert(tmp_db, mon_mocks, make_message, command):
+    # ⚠️ → ❌ — без алерта, статус сохраняется
+    monitor.add_ip(42, "8.8.8.8")
+    monitor.set_last_status(42, "8.8.8.8", "⚠️")
+    mon_mocks.run.return_value = ScanResult([PingResult("8.8.8.8", "8.8.8.8", 0, None, "Нет ответа")], False)
+    await hm.cmd_check_ip(make_message(), command(None))
+    mon_mocks.alert.assert_not_awaited()
+    assert monitor.get_user_ips(42)[0]["last_status"] == "❌"
+
+
+@pytest.mark.asyncio
+async def test_check_ip_dead_to_full_alerts(tmp_db, mon_mocks, make_message, command):
+    # ❌ → ✅ — прямой переход, алерт
+    monitor.add_ip(42, "8.8.8.8")
+    monitor.set_last_status(42, "8.8.8.8", "❌")
+    mon_mocks.run.return_value = ScanResult([PingResult("8.8.8.8", "8.8.8.8", 3, 1.0, None)], False)
+    await hm.cmd_check_ip(make_message(), command(None))
+    mon_mocks.alert.assert_awaited_once()
+    assert "❌ → ✅" in mon_mocks.alert.await_args.args[1]
+    assert monitor.get_user_ips(42)[0]["last_status"] == "✅"
+
+
+@pytest.mark.asyncio
 async def test_check_ip_alert_username_unknown_falls_back_to_id(tmp_db, mon_mocks, make_message, command, monkeypatch):
     mon_mocks.run.return_value = _check_ip_down_setup()  # пользователь 42 не зарегистрирован
     monkeypatch.setattr(config, "SEE_USERNAME", True)

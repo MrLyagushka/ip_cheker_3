@@ -59,13 +59,13 @@ async def test_check_ip_unchanged_skips_db_write(tmp_db, monkeypatch, mon_mocks,
     mon_mocks.run.return_value = ScanResult(
         [
             PingResult("8.8.8.8", "8.8.8.8", 3, 1.0, None),  # ✅ == ✅
-            PingResult("1.1.1.1", "1.1.1.1", 0, None, "Нет ответа"),  # ⚠️ → ❌
+            PingResult("1.1.1.1", "1.1.1.1", 0, None, "Нет ответа"),  # ⚠️ → ❌ без алерта
         ],
         False,
     )
     await hm.cmd_check_ip(make_message(), command(None))
     spy.assert_called_once_with(42, "1.1.1.1", "❌")
-    mon_mocks.alert.assert_awaited_once()
+    mon_mocks.alert.assert_not_awaited()
 
 
 # --- 3. /scan: слот зарезервирован до первого await; /cancel резерва ---
