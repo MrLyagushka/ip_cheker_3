@@ -25,8 +25,8 @@ from utils.scan_manager import ActiveScan
 async def test_check_ip_alert_failure_keeps_status_and_continues(tmp_db, mon_mocks, make_message, command):
     monitor.add_ip(42, "8.8.8.8")
     monitor.add_ip(42, "1.1.1.1")
-    monitor.set_last_status(42, "8.8.8.8", "✅")
-    monitor.set_last_status(42, "1.1.1.1", "✅")
+    monitor.set_alert_status(42, "8.8.8.8", "✅")
+    monitor.set_alert_status(42, "1.1.1.1", "✅")
     mon_mocks.run.return_value = ScanResult(
         [
             PingResult("8.8.8.8", "8.8.8.8", 0, None, "Нет ответа"),
@@ -52,20 +52,24 @@ async def test_check_ip_alert_failure_keeps_status_and_continues(tmp_db, mon_moc
 async def test_check_ip_unchanged_skips_db_write(tmp_db, monkeypatch, mon_mocks, make_message, command):
     monitor.add_ip(42, "8.8.8.8")
     monitor.add_ip(42, "1.1.1.1")
-    monitor.set_last_status(42, "8.8.8.8", "✅")
+    monitor.set_alert_status(42, "8.8.8.8", "✅")
+    monitor.set_alert_status(42, "1.1.1.1", "✅")
     monitor.set_last_status(42, "1.1.1.1", "⚠️")
     spy = Mock(wraps=monitor.set_last_status)
+    spy_alert = Mock(wraps=monitor.set_alert_status)
     monkeypatch.setattr(monitor, "set_last_status", spy)
+    monkeypatch.setattr(monitor, "set_alert_status", spy_alert)
     mon_mocks.run.return_value = ScanResult(
         [
             PingResult("8.8.8.8", "8.8.8.8", 3, 1.0, None),  # ✅ == ✅
-            PingResult("1.1.1.1", "1.1.1.1", 0, None, "Нет ответа"),  # ⚠️ → ❌ без алерта
+            PingResult("1.1.1.1", "1.1.1.1", 0, None, "Нет ответа"),  # база ✅, ⚠️ → ❌: алерт
         ],
         False,
     )
     await hm.cmd_check_ip(make_message(), command(None))
-    spy.assert_called_once_with(42, "1.1.1.1", "❌")
-    mon_mocks.alert.assert_not_awaited()
+    spy.assert_not_called()  # отображаемый статус пишется только через set_alert_status
+    spy_alert.assert_called_once_with(42, "1.1.1.1", "❌")
+    mon_mocks.alert.assert_awaited_once()
 
 
 # --- 3. /scan: слот зарезервирован до первого await; /cancel резерва ---

@@ -216,8 +216,8 @@ async def test_check_ip_empty(tmp_db, mon_mocks, make_message, command):
 async def test_check_ip_alert_on_change_only(tmp_db, mon_mocks, make_message, command):
     monitor.add_ip(42, "8.8.8.8")
     monitor.add_ip(42, "1.1.1.1")
-    monitor.set_last_status(42, "8.8.8.8", "✅")  # смена ✅→❌ → алерт
-    # 1.1.1.1: last_status None → первая проверка, без алерта
+    monitor.set_alert_status(42, "8.8.8.8", "✅")  # смена ✅→❌ → алерт
+    # 1.1.1.1: alert_status None → первая полная проверка, без алерта
     mon_mocks.run.return_value = ScanResult(
         [
             PingResult("8.8.8.8", "8.8.8.8", 0, None, "Нет ответа"),
@@ -236,7 +236,7 @@ async def test_check_ip_alert_on_change_only(tmp_db, mon_mocks, make_message, co
 @pytest.mark.asyncio
 async def test_check_ip_no_change_no_alert(tmp_db, mon_mocks, make_message, command):
     monitor.add_ip(42, "8.8.8.8")
-    monitor.set_last_status(42, "8.8.8.8", "✅")
+    monitor.set_alert_status(42, "8.8.8.8", "✅")
     mon_mocks.run.return_value = ScanResult([PingResult("8.8.8.8", "8.8.8.8", 3, 1.0, None)], False)
     await hm.cmd_check_ip(make_message(), command(None))
     mon_mocks.alert.assert_not_awaited()
@@ -256,7 +256,7 @@ async def test_check_ip_busy_rejected(tmp_db, mon_mocks, make_message, command):
 
 def _check_ip_down_setup():
     monitor.add_ip(42, "8.8.8.8")
-    monitor.set_last_status(42, "8.8.8.8", "✅")
+    monitor.set_alert_status(42, "8.8.8.8", "✅")
     return ScanResult([PingResult("8.8.8.8", "8.8.8.8", 0, None, "Нет ответа")], False)
 
 
@@ -284,20 +284,22 @@ async def test_check_ip_alert_username_flag_off(tmp_db, mon_mocks, make_message,
 
 @pytest.mark.asyncio
 async def test_check_ip_full_to_partial_no_alert(tmp_db, mon_mocks, make_message, command):
-    # ✅ → ⚠️ — без алерта, статус сохраняется
+    # ✅ → ⚠️ — без алерта, отображаемый статус обновлён, база алертов не тронута
     monitor.add_ip(42, "8.8.8.8")
-    monitor.set_last_status(42, "8.8.8.8", "✅")
+    monitor.set_alert_status(42, "8.8.8.8", "✅")
     mon_mocks.run.return_value = ScanResult([PingResult("8.8.8.8", "8.8.8.8", 2, 3.0, None)], False)
     await hm.cmd_check_ip(make_message(), command(None))
     mon_mocks.alert.assert_not_awaited()
-    assert monitor.get_user_ips(42)[0]["last_status"] == "⚠️"
+    row = monitor.get_user_ips(42)[0]
+    assert row["last_status"] == "⚠️" and row["alert_status"] == "✅"
     assert "⚠️ 8.8.8.8" in _reply_text(mon_mocks)
 
 
 @pytest.mark.asyncio
 async def test_check_ip_partial_to_full_no_alert(tmp_db, mon_mocks, make_message, command):
-    # ⚠️ → ✅ — тоже без алерта, статус сохраняется
+    # база ✅, last ⚠️, новый ✅ — болтанка без алерта, отображаемый статус обновлён
     monitor.add_ip(42, "8.8.8.8")
+    monitor.set_alert_status(42, "8.8.8.8", "✅")
     monitor.set_last_status(42, "8.8.8.8", "⚠️")
     mon_mocks.run.return_value = ScanResult([PingResult("8.8.8.8", "8.8.8.8", 3, 1.0, None)], False)
     await hm.cmd_check_ip(make_message(), command(None))
@@ -308,31 +310,49 @@ async def test_check_ip_partial_to_full_no_alert(tmp_db, mon_mocks, make_message
 
 @pytest.mark.asyncio
 async def test_check_ip_dead_to_partial_no_alert(tmp_db, mon_mocks, make_message, command):
-    # ❌ → ⚠️ — без алерта (алерт только при прямом ✅↔❌), статус сохраняется
+    # ❌ → ⚠️ — без алерта, база остаётся ❌
     monitor.add_ip(42, "8.8.8.8")
-    monitor.set_last_status(42, "8.8.8.8", "❌")
+    monitor.set_alert_status(42, "8.8.8.8", "❌")
     mon_mocks.run.return_value = ScanResult([PingResult("8.8.8.8", "8.8.8.8", 1, 3.0, None)], False)
     await hm.cmd_check_ip(make_message(), command(None))
     mon_mocks.alert.assert_not_awaited()
-    assert monitor.get_user_ips(42)[0]["last_status"] == "⚠️"
+    row = monitor.get_user_ips(42)[0]
+    assert row["last_status"] == "⚠️" and row["alert_status"] == "❌"
 
 
 @pytest.mark.asyncio
-async def test_check_ip_partial_to_dead_no_alert(tmp_db, mon_mocks, make_message, command):
-    # ⚠️ → ❌ — без алерта, статус сохраняется
+async def test_check_ip_partial_to_dead_alerts_from_base(tmp_db, mon_mocks, make_message, command):
+    # база ✅, last ⚠️, новый ❌ — падение через частичную доступность, алерт «✅ → ❌»
     monitor.add_ip(42, "8.8.8.8")
+    monitor.set_alert_status(42, "8.8.8.8", "✅")
     monitor.set_last_status(42, "8.8.8.8", "⚠️")
     mon_mocks.run.return_value = ScanResult([PingResult("8.8.8.8", "8.8.8.8", 0, None, "Нет ответа")], False)
     await hm.cmd_check_ip(make_message(), command(None))
-    mon_mocks.alert.assert_not_awaited()
-    assert monitor.get_user_ips(42)[0]["last_status"] == "❌"
+    mon_mocks.alert.assert_awaited_once()
+    assert "✅ → ❌" in mon_mocks.alert.await_args.args[1]
+    row = monitor.get_user_ips(42)[0]
+    assert row["last_status"] == "❌" and row["alert_status"] == "❌"
+
+
+@pytest.mark.asyncio
+async def test_check_ip_partial_to_full_alerts_from_base(tmp_db, mon_mocks, make_message, command):
+    # база ❌, last ⚠️, новый ✅ — восстановление через частичную доступность, алерт «❌ → ✅»
+    monitor.add_ip(42, "8.8.8.8")
+    monitor.set_alert_status(42, "8.8.8.8", "❌")
+    monitor.set_last_status(42, "8.8.8.8", "⚠️")
+    mon_mocks.run.return_value = ScanResult([PingResult("8.8.8.8", "8.8.8.8", 3, 1.0, None)], False)
+    await hm.cmd_check_ip(make_message(), command(None))
+    mon_mocks.alert.assert_awaited_once()
+    assert "❌ → ✅" in mon_mocks.alert.await_args.args[1]
+    row = monitor.get_user_ips(42)[0]
+    assert row["last_status"] == "✅" and row["alert_status"] == "✅"
 
 
 @pytest.mark.asyncio
 async def test_check_ip_dead_to_full_alerts(tmp_db, mon_mocks, make_message, command):
     # ❌ → ✅ — прямой переход, алерт
     monitor.add_ip(42, "8.8.8.8")
-    monitor.set_last_status(42, "8.8.8.8", "❌")
+    monitor.set_alert_status(42, "8.8.8.8", "❌")
     mon_mocks.run.return_value = ScanResult([PingResult("8.8.8.8", "8.8.8.8", 3, 1.0, None)], False)
     await hm.cmd_check_ip(make_message(), command(None))
     mon_mocks.alert.assert_awaited_once()
@@ -353,7 +373,7 @@ async def test_check_ip_alert_admin_mode_uses_target_username(tmp_db, mon_mocks,
     register_user(42, "admin_user", "Admin")
     register_user(7, "target_user", "Target")
     monitor.add_ip(7, "8.8.8.8")
-    monitor.set_last_status(7, "8.8.8.8", "✅")
+    monitor.set_alert_status(7, "8.8.8.8", "✅")
     mon_mocks.run.return_value = ScanResult(
         [PingResult("8.8.8.8", "8.8.8.8", 0, None, "Нет ответа")], False
     )

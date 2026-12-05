@@ -115,6 +115,36 @@ def test_monitor_crud_and_last_status(tmp_db):
     assert len(monitor.get_user_ips(1)) == 1
 
 
+def test_set_alert_status_updates_both_fields(tmp_db):
+    monitor.add_ip(1, "8.8.8.8")
+    monitor.set_alert_status(1, "8.8.8.8", "✅")
+    row = monitor.get_user_ips(1)[0]
+    assert row["last_status"] == "✅" and row["alert_status"] == "✅"
+    monitor.set_last_status(1, "8.8.8.8", "⚠️")
+    row = monitor.get_user_ips(1)[0]
+    assert row["last_status"] == "⚠️" and row["alert_status"] == "✅"  # ⚠️ базу не меняет
+
+
+def test_init_db_migrates_alert_status(tmp_db):
+    # старая БД без alert_status: колонка добавляется, ✅/❌ переносятся, ⚠️/None — нет
+    monitor.add_ip(1, "8.8.8.8")
+    monitor.add_ip(1, "1.1.1.1")
+    monitor.add_ip(1, "9.9.9.9")
+    monitor.set_last_status(1, "8.8.8.8", "✅")
+    monitor.set_last_status(1, "1.1.1.1", "⚠️")
+    with connect(tmp_db.monitor) as conn:
+        conn.execute("ALTER TABLE watched_ips DROP COLUMN alert_status")
+    init_db()
+    rows = {r["ip"]: r for r in monitor.get_all_watched()}
+    assert rows["8.8.8.8"]["alert_status"] == "✅"
+    assert rows["1.1.1.1"]["alert_status"] is None
+    assert rows["9.9.9.9"]["alert_status"] is None
+    init_db()  # идемпотентно
+    assert {r["ip"]: r["alert_status"] for r in monitor.get_all_watched()} == {
+        "8.8.8.8": "✅", "1.1.1.1": None, "9.9.9.9": None
+    }
+
+
 def test_monitor_isolation_between_users(tmp_db):
     monitor.add_ip(1, "8.8.8.8")
     monitor.add_ip(2, "8.8.8.8")

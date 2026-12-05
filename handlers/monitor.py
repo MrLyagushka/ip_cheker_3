@@ -131,28 +131,33 @@ async def cmd_check_ip(message: Message, command: CommandObject) -> None:
         scan_manager.unregister_scan(user_id)
 
     old_status = {row["ip"]: row["last_status"] for row in rows}
+    base_status = {row["ip"]: row["alert_status"] for row in rows}
     lines = [f"Проверка мониторинга пользователя {owner}:"]
-    # паттерн как в utils/monitor_loop.py: алерт до set_last_status; при сбое отправки
-    # статус не обновляется (алерт повторится в следующем цикле), сбой одного IP не роняет остальные
+    # паттерн как в utils/monitor_loop.py: алерт до set_alert_status; при сбое отправки
+    # база не обновляется (алерт повторится в следующем цикле), сбой одного IP не роняет остальные
     for result in scan_result.results:
         try:
             new = status_icon(result.success)
             old = old_status.get(result.host)
+            base = base_status.get(result.host)
             lines.append(f"{new} {result.host}" + (f" — {result.avg_ms:.1f} ms" if result.avg_ms is not None else ""))
-            if old == new:
+            if new == "⚠️":
+                # ⚠️ базу алертов не меняет — только отображаемый статус
+                if old != new:
+                    monitor.set_last_status(user_id, result.host, new)
                 continue
-            if old is None:
-                # первая проверка — базовая линия без алерта
-                monitor.set_last_status(user_id, result.host, new)
+            if base is None:
+                # первая полная проверка — базовая линия без алерта
+                monitor.set_alert_status(user_id, result.host, new)
                 continue
-            if old == "⚠️" or new == "⚠️":
-                # переходы с участием ⚠️ — без алерта, статус сохраняем (алерт только ✅↔❌)
-                monitor.set_last_status(user_id, result.host, new)
+            if base == new:
+                if old != new:
+                    monitor.set_last_status(user_id, result.host, new)
                 continue
             await send_alert(
-                message.bot, f"{new} {result.host}: {old} → {new} (пользователь {owner})"
+                message.bot, f"{new} {result.host}: {base} → {new} (пользователь {owner})"
             )
-            monitor.set_last_status(user_id, result.host, new)
+            monitor.set_alert_status(user_id, result.host, new)
         except asyncio.CancelledError:
             raise
         except Exception:

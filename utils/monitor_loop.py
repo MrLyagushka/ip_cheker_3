@@ -1,11 +1,11 @@
 """Фоновый цикл мониторинга: раз в CHECK_INTERVAL пингует все watched IP.
 
-Алерт — ТОЛЬКО при прямом переходе ✅↔❌ (полный доступ ↔ полностью
-недоступен) за один цикл. Любой переход с участием ⚠️ молчит, но статус
-сохраняет; цепочка ✅→⚠️→❌ алерта не даёт (решение пользователя).
-Первая проверка (last_status=None) молчит, но статус сохраняет.
-Статус сохраняется после успешной отправки алерта; если send_alert упал —
-last_status не обновляется, алерт повторится в следующем цикле.
+Алерт — при смене базы алертов alert_status (только ✅/❌): полный доступ ↔
+полностью недоступен, даже через промежуточный ⚠️ (цепочка ✅→⚠️→❌ даёт
+алерт «✅ → ❌»). ⚠️ обновляет только отображаемый last_status (для /my_ip)
+и базу не меняет. Первая полная проверка (alert_status=None) молчит.
+База сохраняется после успешной отправки алерта; если send_alert упал —
+alert_status не обновляется, алерт повторится в следующем цикле.
 """
 from __future__ import annotations
 
@@ -41,25 +41,29 @@ async def _run_cycle(bot: "Bot") -> None:
                 continue
             new = status_icon(res.success)
             old = entry.get("last_status")
-            if old == new:
+            base = entry.get("alert_status")
+            if new == "⚠️":
+                # ⚠️ базу алертов не меняет — только отображаемый статус.
+                if old != new:
+                    await asyncio.to_thread(monitor.set_last_status, user_id, ip, new)
                 continue
-            if old is None:
-                # Первая проверка — базовая линия без алерта (правило прикладного слоя).
-                await asyncio.to_thread(monitor.set_last_status, user_id, ip, new)
+            if base is None:
+                # Первая полная проверка — базовая линия без алерта.
+                await asyncio.to_thread(monitor.set_alert_status, user_id, ip, new)
                 continue
-            if old == "⚠️" or new == "⚠️":
-                # Переходы с участием ⚠️ — без алерта, статус сохраняем.
-                await asyncio.to_thread(monitor.set_last_status, user_id, ip, new)
+            if base == new:
+                if old != new:
+                    await asyncio.to_thread(monitor.set_last_status, user_id, ip, new)
                 continue
             # username появляется в entry только при SEE_USERNAME=True; без username — id
             owner = f"@{entry['username']}" if entry.get("username") else user_id
             text = (
                 f"Мониторинг: {ip}\n"
                 f"Пользователь: {owner}\n"
-                f"Статус: {old} → {new}"
+                f"Статус: {base} → {new}"
             )
             await sender.send_alert(bot, text)
-            await asyncio.to_thread(monitor.set_last_status, user_id, ip, new)
+            await asyncio.to_thread(monitor.set_alert_status, user_id, ip, new)
         except asyncio.CancelledError:
             raise
         except Exception:

@@ -1,11 +1,13 @@
 """Доступ к данным мониторинга (monitor.db).
 
 Контракт для utils/monitor_loop.py:
-- get_all_watched() -> list[dict] с ключами user_id, ip, last_status;
+- get_all_watched() -> list[dict] с ключами user_id, ip, last_status, alert_status;
   при config.SEE_USERNAME=True добавляется username (str | None, из users.db)
-- set_last_status(user_id, ip, status)
+- set_last_status(user_id, ip, status) — только отображаемый статус (для /my_ip)
+- set_alert_status(user_id, ip, status) — база алертов + отображаемый статус
 last_status хранится как значок статуса: "✅" / "⚠️" / "❌" (status_icon из utils.ping),
-None — ещё не проверялся.
+None — ещё не проверялся. alert_status — только "✅" / "❌" (база алертов),
+None — полной доступности ещё не было; ⚠️ её не меняет.
 """
 import ipaddress
 import re
@@ -35,7 +37,7 @@ def validate_target(token: str) -> str:
 def get_user_ips(user_id: int) -> list[dict]:
     with get_conn(MONITOR_DB_PATH) as conn:
         rows = conn.execute(
-            "SELECT ip, last_status FROM watched_ips WHERE user_id = ? ORDER BY added_at, ip",
+            "SELECT ip, last_status, alert_status FROM watched_ips WHERE user_id = ? ORDER BY added_at, ip",
             (user_id,),
         ).fetchall()
     return [dict(row) for row in rows]
@@ -61,7 +63,7 @@ def remove_ip(user_id: int, ip: str) -> bool:
 
 def get_all_watched() -> list[dict]:
     with get_conn(MONITOR_DB_PATH) as conn:
-        rows = conn.execute("SELECT user_id, ip, last_status FROM watched_ips").fetchall()
+        rows = conn.execute("SELECT user_id, ip, last_status, alert_status FROM watched_ips").fetchall()
     entries = [dict(row) for row in rows]
     if config.SEE_USERNAME:
         names: dict[int, str | None] = {}
@@ -78,4 +80,12 @@ def set_last_status(user_id: int, ip: str, status: str) -> None:
         conn.execute(
             "UPDATE watched_ips SET last_status = ? WHERE user_id = ? AND ip = ?",
             (status, user_id, ip),
+        )
+
+
+def set_alert_status(user_id: int, ip: str, status: str) -> None:
+    with get_conn(MONITOR_DB_PATH) as conn:
+        conn.execute(
+            "UPDATE watched_ips SET alert_status = ?, last_status = ? WHERE user_id = ? AND ip = ?",
+            (status, status, user_id, ip),
         )

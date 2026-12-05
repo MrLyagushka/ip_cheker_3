@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS watched_ips (
     user_id INTEGER NOT NULL,
     ip TEXT NOT NULL,
     last_status TEXT,
+    alert_status TEXT,
     added_at TEXT NOT NULL DEFAULT (datetime('now')),
     PRIMARY KEY (user_id, ip)
 )
@@ -48,3 +49,11 @@ def init_db() -> None:
         conn.execute(_USERS_SCHEMA)
     with get_conn(MONITOR_DB_PATH) as conn:
         conn.execute(_MONITOR_SCHEMA)
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(watched_ips)")}
+        if "alert_status" not in cols:
+            # БД созданы до появления базы алертов; переносим старый ✅/❌,
+            # чтобы апгрейд не дал ложных алертов (⚠️ базой не становится).
+            conn.execute("ALTER TABLE watched_ips ADD COLUMN alert_status TEXT")
+            conn.execute(
+                "UPDATE watched_ips SET alert_status = last_status WHERE last_status IN ('✅', '❌')"
+            )
