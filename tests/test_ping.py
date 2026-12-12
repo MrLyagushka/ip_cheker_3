@@ -78,6 +78,48 @@ def test_expand_empty_rejected():
         expand_targets([], 1024)
 
 
+# --- expand_targets_grouped (подсети + одиночные IP) ---
+
+def test_grouped_multiple_subnets():
+    groups = ping.expand_targets_grouped(["192.168.0.0/24", "10.0.0.0/24"], 1024)
+    assert [g.label for g in groups] == ["192.168.0.0/24", "10.0.0.0/24"]
+    assert all(len(g.addresses) == 256 for g in groups)
+
+
+def test_grouped_mixed_order():
+    groups = ping.expand_targets_grouped(["8.8.8.8", "192.168.0.0/24", "1.1.1.1"], 1024)
+    assert [g.label for g in groups] == [None, "192.168.0.0/24", None]
+    assert groups[0].addresses == ["8.8.8.8"] and groups[2].addresses == ["1.1.1.1"]
+
+
+def test_grouped_dot0_label():
+    groups = ping.expand_targets_grouped(["192.168.0.0"], 1024)
+    assert groups[0].label == "192.168.0.0/24" and len(groups[0].addresses) == 256
+
+
+def test_grouped_dedup_between_subnets():
+    groups = ping.expand_targets_grouped(["192.168.0.0/25", "192.168.0.0/24"], 1024)
+    assert [len(g.addresses) for g in groups] == [128, 128]
+    assert groups[1].addresses[0] == "192.168.0.128"
+
+
+def test_grouped_fully_duplicate_subnet_dropped():
+    groups = ping.expand_targets_grouped(["192.168.0.0/24", "192.168.0.128/25"], 1024)
+    assert len(groups) == 1
+
+
+def test_grouped_limit_shared():
+    with pytest.raises(TargetError, match="лимит"):
+        ping.expand_targets_grouped([f"10.{i}.0.0/24" for i in range(5)], 1024)
+
+
+def test_grouped_flatten_matches_expand_targets():
+    args = ["8.8.8.8", "192.168.0.0/24", "1.1.1.1", "192.168.0.0"]
+    groups = ping.expand_targets_grouped(args, 1024)
+    flat = [a for g in groups for a in g.addresses]
+    assert flat == expand_targets(args, 1024)
+
+
 # --- ping_triple (движок мок) ---
 
 @pytest.mark.asyncio
@@ -113,6 +155,19 @@ async def test_ping_triple_dns_failure(monkeypatch):
     monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", fail)
     res = await ping_triple("nonexistent.invalid")
     assert res.success == 0 and res.ip is None and "DNS" in res.error
+
+
+@pytest.mark.asyncio
+async def test_ping_triple_interval_pauses_between_pings(monkeypatch):
+    async def fake_once(ip, timeout):
+        return 10.0
+
+    monkeypatch.setattr(ping, "_ping_once", fake_once)
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    res = await ping_triple("8.8.8.8", interval=0.05)
+    assert res.success == 3
+    assert loop.time() - started >= 0.09  # 2 паузы между 3 пингами
 
 
 # --- run_scan (движок мок) ---

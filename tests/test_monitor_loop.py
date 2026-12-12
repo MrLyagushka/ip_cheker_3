@@ -32,10 +32,16 @@ def _setup(monkeypatch, entries, successes):
     alert = AsyncMock()
     set_status = Mock()
     set_alert = Mock()
+
+    async def fake_recheck(host, timeout=2.0, *, interval=0.0):
+        # по умолчанию перепроверка подтверждает результат скана
+        return PingResult(host, host, successes.get(host, 0), 1.0, None)
+
     monkeypatch.setattr(monitor, "get_all_watched", lambda: watched)
     monkeypatch.setattr(monitor, "set_last_status", set_status)
     monkeypatch.setattr(monitor, "set_alert_status", set_alert)
     monkeypatch.setattr(ml, "run_scan", scan)
+    monkeypatch.setattr(ml, "ping_triple", AsyncMock(side_effect=fake_recheck))
     monkeypatch.setattr(sender, "send_alert", alert)
     return scan, alert, set_status, set_alert
 
@@ -205,3 +211,73 @@ async def test_alert_falls_back_to_id_without_username(monkeypatch):
     _, alert, _, _ = _setup(monkeypatch, [entry], {"8.8.8.8": 0})
     await ml._run_cycle(Mock())
     assert "Пользователь: 1" in alert.await_args.args[1]
+
+
+# --- перепроверка смены базы ✅↔❌ (против мигания алертов) ---
+
+@pytest.mark.asyncio
+async def test_recheck_confirms_alert_with_interval(monkeypatch):
+    _, alert, _, set_alert = _setup(monkeypatch, [(1, "8.8.8.8", "✅")], {"8.8.8.8": 0})
+    await ml._run_cycle(Mock())
+    alert.assert_awaited_once()
+    set_alert.assert_called_once_with(1, "8.8.8.8", "❌")
+    ml.ping_triple.assert_awaited_once()
+    assert ml.ping_triple.await_args.kwargs["interval"] == ml.RECHECK_INTERVAL
+
+
+@pytest.mark.asyncio
+async def test_recheck_refutes_no_alert_base_kept(monkeypatch):
+    # скан ❌, перепроверка ✅ — разовый сбой: без алерта, база ✅, отображаемый ⚠️
+    _, alert, set_status, set_alert = _setup(monkeypatch, [(1, "8.8.8.8", "✅")], {"8.8.8.8": 0})
+    monkeypatch.setattr(
+        ml, "ping_triple", AsyncMock(return_value=PingResult("8.8.8.8", "8.8.8.8", 3, 1.0, None))
+    )
+    await ml._run_cycle(Mock())
+    alert.assert_not_awaited()
+    set_alert.assert_not_called()
+    set_status.assert_called_once_with(1, "8.8.8.8", "⚠️")
+
+
+@pytest.mark.asyncio
+async def test_recheck_partial_refutes(monkeypatch):
+    # перепроверка ⚠️ — не подтверждение полного статуса, алерта нет
+    _, alert, set_status, set_alert = _setup(monkeypatch, [(1, "8.8.8.8", "✅")], {"8.8.8.8": 0})
+    monkeypatch.setattr(
+        ml, "ping_triple", AsyncMock(return_value=PingResult("8.8.8.8", "8.8.8.8", 1, 1.0, None))
+    )
+    await ml._run_cycle(Mock())
+    alert.assert_not_awaited()
+    set_alert.assert_not_called()
+    set_status.assert_called_once_with(1, "8.8.8.8", "⚠️")
+
+
+@pytest.mark.asyncio
+async def test_recheck_cached_per_cycle(monkeypatch):
+    # один IP у двух пользователей — одна перепроверка на цикл, алерт каждому
+    _, alert, _, set_alert = _setup(
+        monkeypatch, [(1, "8.8.8.8", "✅"), (2, "8.8.8.8", "✅")], {"8.8.8.8": 0}
+    )
+    await ml._run_cycle(Mock())
+    ml.ping_triple.assert_awaited_once()
+    assert alert.await_count == 2
+    assert set_alert.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_no_recheck_without_base_change(monkeypatch):
+    _, alert, _, _ = _setup(monkeypatch, [(1, "8.8.8.8", "✅")], {"8.8.8.8": 3})
+    await ml._run_cycle(Mock())
+    ml.ping_triple.assert_not_awaited()
+    alert.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_monitor_checks_logged(monkeypatch, caplog):
+    import logging
+
+    _setup(monkeypatch, [(1, "8.8.8.8", "✅")], {"8.8.8.8": 0})
+    with caplog.at_level(logging.INFO, logger="utils.monitor_loop"):
+        await ml._run_cycle(Mock())
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("8.8.8.8 success=0/3" in m for m in messages)
+    assert any("перепроверка" in m for m in messages)

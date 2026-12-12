@@ -10,7 +10,8 @@ import config
 from config import IP_LIMIT, PING_THREADS
 from utils import monitor, scan_manager, users
 from utils.admin import resolve_target
-from utils.ping import run_scan, status_icon
+from utils.monitor_loop import RECHECK_INTERVAL
+from utils.ping import PingResult, ping_triple, run_scan, status_icon
 from utils.scan_manager import ActiveScan
 from utils.sender import reply_text, send_alert
 
@@ -133,6 +134,7 @@ async def cmd_check_ip(message: Message, command: CommandObject) -> None:
     old_status = {row["ip"]: row["last_status"] for row in rows}
     base_status = {row["ip"]: row["alert_status"] for row in rows}
     lines = [f"Проверка мониторинга пользователя {owner}:"]
+    rechecked: dict[str, PingResult] = {}
     # паттерн как в utils/monitor_loop.py: алерт до set_alert_status; при сбое отправки
     # база не обновляется (алерт повторится в следующем цикле), сбой одного IP не роняет остальные
     for result in scan_result.results:
@@ -140,24 +142,32 @@ async def cmd_check_ip(message: Message, command: CommandObject) -> None:
             new = status_icon(result.success)
             old = old_status.get(result.host)
             base = base_status.get(result.host)
-            lines.append(f"{new} {result.host}" + (f" — {result.avg_ms:.1f} ms" if result.avg_ms is not None else ""))
+            suffix = f" — {result.avg_ms:.1f} ms" if result.avg_ms is not None else ""
+            # строка добавляется до обработки: сбой алерта не убирает IP из ответа
+            lines.append(f"{new} {result.host}{suffix}")
             if new == "⚠️":
                 # ⚠️ базу алертов не меняет — только отображаемый статус
                 if old != new:
                     monitor.set_last_status(user_id, result.host, new)
-                continue
-            if base is None:
+            elif base is None:
                 # первая полная проверка — базовая линия без алерта
                 monitor.set_alert_status(user_id, result.host, new)
-                continue
-            if base == new:
+            elif base == new:
                 if old != new:
                     monitor.set_last_status(user_id, result.host, new)
-                continue
-            await send_alert(
-                message.bot, f"{new} {result.host}: {base} → {new} (пользователь {owner})"
-            )
-            monitor.set_alert_status(user_id, result.host, new)
+            else:
+                # смена базы ✅↔❌ — перепроверка с паузами, как в фоновом цикле
+                if result.host not in rechecked:
+                    rechecked[result.host] = await ping_triple(result.host, interval=RECHECK_INTERVAL)
+                if status_icon(rechecked[result.host].success) != new:
+                    lines[-1] = f"⚠️ {result.host}{suffix}"
+                    if old != "⚠️":
+                        monitor.set_last_status(user_id, result.host, "⚠️")
+                else:
+                    await send_alert(
+                        message.bot, f"{new} {result.host}: {base} → {new} (пользователь {owner})"
+                    )
+                    monitor.set_alert_status(user_id, result.host, new)
         except asyncio.CancelledError:
             raise
         except Exception:

@@ -92,11 +92,26 @@ def scan_mocks(monkeypatch):
 
 @pytest.fixture
 def mon_mocks(monkeypatch):
-    """Моки отправки/движка/алертов для handlers.monitor (БД реальная, tmp_db)."""
+    """Моки отправки/движка/алертов для handlers.monitor (БД реальная, tmp_db).
+
+    recheck (ping_triple) по умолчанию подтверждает результат скана для того же IP.
+    """
     import handlers.monitor as hm
+    from utils.ping import PingResult, ScanResult
 
     m = SimpleNamespace(reply=AsyncMock(), run=AsyncMock(), alert=AsyncMock())
+
+    async def _default_recheck(host, timeout=2.0, *, interval=0.0):
+        scan = m.run.return_value
+        if isinstance(scan, ScanResult):
+            for r in scan.results:
+                if r.host == host:
+                    return r
+        return PingResult(host, host, 0, None, None)
+
+    m.recheck = AsyncMock(side_effect=_default_recheck)
     monkeypatch.setattr(hm, "reply_text", m.reply)
     monkeypatch.setattr(hm, "run_scan", m.run)
     monkeypatch.setattr(hm, "send_alert", m.alert)
+    monkeypatch.setattr(hm, "ping_triple", m.recheck)
     return m

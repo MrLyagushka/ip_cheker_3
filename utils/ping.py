@@ -71,27 +71,38 @@ class TargetError(ValueError):
     """Некорректные цели/лимит; str(e) — сообщение для пользователя."""
 
 
-def expand_targets(args: Sequence[str], limit: int) -> list[str]:
-    """Разворачивает аргументы в список адресов (дедуп, порядок сохраняется).
+@dataclass(frozen=True)
+class TargetGroup:
+    """Группа целей скана: label — подсеть (CIDR), None — одиночные IP/хосты."""
 
-    - IP/хосты через пробел (несколько элементов args).
-    - CIDR-сеть разворачивается целиком (для /24 — все 256 адресов).
+    label: str | None
+    addresses: list[str]
+
+
+def expand_targets_grouped(args: Sequence[str], limit: int) -> list[TargetGroup]:
+    """Разворачивает аргументы в группы целей (дедуп глобальный, порядок ввода).
+
+    - IP/хосты через пробел (несколько элементов args) — группы без метки.
+    - CIDR-сеть разворачивается целиком (для /24 — все 256 адресов) — группа
+      с меткой сети; несколько подсетей через пробел поддерживаются.
     - IPv4 без маски, оканчивающийся на ".0" (например 192.168.0.0) → /24.
     - Прочие одиночные IP — как есть; хосты валидируются, DNS — в ping_triple.
+    - Повтор адреса (в т.ч. между подсетями) отбрасывается; группа, целиком
+      состоящая из дублей, не создаётся.
     - Невалидный адрес или превышение limit → TargetError (до запуска пингов).
     """
-    out: list[str] = []
+    groups: list[TargetGroup] = []
     seen: set[str] = set()
 
-    def add(addr: str) -> None:
+    def add(addr: str, bucket: list[str]) -> None:
         if addr in seen:
             return
-        if len(out) >= limit:
+        if len(seen) >= limit:
             raise TargetError(
                 f"Слишком много адресов: лимит за скан — {limit}."
             )
         seen.add(addr)
-        out.append(addr)
+        bucket.append(addr)
 
     for raw in args:
         token = raw.strip()
@@ -107,8 +118,11 @@ def expand_targets(args: Sequence[str], limit: int) -> list[str]:
                     f"Сеть {token} содержит {net.num_addresses} адресов — "
                     f"больше лимита {limit}. Укажите сеть поменьше (например /24)."
                 )
+            bucket: list[str] = []
             for a in net:
-                add(str(a))
+                add(str(a), bucket)
+            if bucket:
+                groups.append(TargetGroup(str(net), bucket))
             continue
         try:
             addr = ipaddress.ip_address(token)
@@ -118,17 +132,32 @@ def expand_targets(args: Sequence[str], limit: int) -> list[str]:
                 raise TargetError(f"Некорректный IP-адрес: {token}") from None
             if not _HOST_RE.match(token):
                 raise TargetError(f"Некорректный адрес/хост: {token}")
-            add(token.lower())
+            bucket = []
+            add(token.lower(), bucket)
+            if bucket:
+                groups.append(TargetGroup(None, bucket))
             continue
         if isinstance(addr, ipaddress.IPv4Address) and token.endswith(".0"):
-            for a in ipaddress.ip_network(f"{token}/24", strict=False):
-                add(str(a))
+            net = ipaddress.ip_network(f"{token}/24", strict=False)
+            bucket = []
+            for a in net:
+                add(str(a), bucket)
+            if bucket:
+                groups.append(TargetGroup(str(net), bucket))
         else:
-            add(str(addr))
+            bucket = []
+            add(str(addr), bucket)
+            if bucket:
+                groups.append(TargetGroup(None, bucket))
 
-    if not out:
+    if not seen:
         raise TargetError("Не указано ни одного адреса.")
-    return out
+    return groups
+
+
+def expand_targets(args: Sequence[str], limit: int) -> list[str]:
+    """Плоский список адресов (обёртка над expand_targets_grouped)."""
+    return [a for g in expand_targets_grouped(args, limit) for a in g.addresses]
 
 
 def _decode(raw: bytes) -> str:
@@ -215,11 +244,18 @@ LOCAL_SOURCE = LocalPingSource()
 
 
 async def ping_triple(
-    host: str, timeout: float = 2.0, *, source: PingSource = LOCAL_SOURCE
+    host: str,
+    timeout: float = 2.0,
+    *,
+    source: PingSource = LOCAL_SOURCE,
+    interval: float = 0.0,
 ) -> PingResult:
     """Тройной пинг одного IP/хоста; avg_ms — по успешным ответам.
 
     source — keyword-only источник пинга (по умолчанию локальный).
+    interval — пауза между пингами в секундах (0 — подряд, как в скане);
+    перепроверка мониторинга использует ~1 с, чтобы не попадать в ICMP
+    rate limit бёрстов.
     """
     try:
         ip: str | None = str(ipaddress.ip_address(host))
@@ -242,7 +278,9 @@ async def ping_triple(
     rtts: list[float] = []
     success = 0
     try:
-        for _ in range(3):
+        for i in range(3):
+            if i and interval > 0:
+                await asyncio.sleep(interval)
             ok, rtt = await source.ping_once(ip, timeout)
             if ok:
                 success += 1
